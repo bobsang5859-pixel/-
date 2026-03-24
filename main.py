@@ -77,7 +77,16 @@ class TradingSystem:
             )
         )
 
-        self.broker = MockBroker(initial_cash=5_000_000)
+        # 브로커 선택: KIS 키가 있으면 실전, 없으면 모의
+        kis_key = os.getenv("KIS_APP_KEY", "")
+        if kis_key:
+            from execution.broker_kis import KISBroker
+            self.broker = KISBroker()
+            log.info("브로커: 한국투자증권 (실전)" if not self.broker.mock else "브로커: 한국투자증권 (모의투자)")
+        else:
+            self.broker = MockBroker(initial_cash=5_000_000)
+            log.info("브로커: Mock (시뮬레이션)")
+
         self.executor = OrderExecutor(self.broker)
         self.position_mgr = PositionManager()
         self.notifier = TelegramNotifier()
