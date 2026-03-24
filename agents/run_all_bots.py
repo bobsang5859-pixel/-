@@ -112,8 +112,7 @@ def make_agent_handlers(bot_key: str):
             f"자유롭게 대화하세요. 도구를 사용해 답합니다."
             f"{tools_desc}\n\n"
             f"/reset — 대화 초기화",
-            parse_mode="Markdown",
-        )
+                    )
 
     @_auth
     async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -159,8 +158,7 @@ def make_orchestrator_handlers():
             "⚡ *실행 에이전트* — 주문 실행, 잔고 확인\n\n"
             "/status — 전체 시스템 상태\n"
             "/analyze — 전체 종목 분석 실행",
-            parse_mode="Markdown",
-        )
+                    )
 
     @_auth
     async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -174,8 +172,7 @@ def make_orchestrator_handlers():
             f"Kill Switch: {ks_status}\n"
             f"AI: {ai_mode}\n"
             f"에이전트: 5개 가동 중",
-            parse_mode="Markdown",
-        )
+                    )
 
     @_auth
     async def cmd_analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
