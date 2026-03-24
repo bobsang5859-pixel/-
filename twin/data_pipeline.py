@@ -194,7 +194,7 @@ class NewsCollector:
                     "stream": False,
                     "options": {"temperature": 0.1, "num_predict": 300},
                 },
-                timeout=60,
+                timeout=180,
             )
             text = resp.json().get("message", {}).get("content", "")
             start = text.find("{")

@@ -182,20 +182,46 @@ def make_orchestrator_handlers():
 
     @_auth
     async def cmd_analyze(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("🔄 전체 분석 시작...")
+        await update.message.reply_text("전체 분석 시작... (1~2분 소요)")
         try:
-            from main import TradingSystem
+            import yaml
+            from pathlib import Path
+            from data.collector import DataCollector
+            from data.indicators import TechnicalEngine
+            from ai.market_interpreter import MarketInterpreter
             from core.models import MarketType
-            system = TradingSystem()
-            proposals = system.run_analysis(MarketType.US)
-            if proposals:
-                lines = [f"📋 *{len(proposals)}건 제안*\n"]
-                for p in proposals:
-                    prop = p["proposal"]
-                    lines.append(f"{'🟢' if prop.direction.value == 'BUY' else '🔴'} {prop.ticker} {prop.direction.value} ({prop.confidence:.0%})")
-                await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
-            else:
-                await update.message.reply_text("분석 완료. 신규 제안 없음.")
+
+            watchlist_path = Path(__file__).parent.parent / "config" / "watchlist.yaml"
+            with open(watchlist_path, encoding="utf-8") as f:
+                wl = yaml.safe_load(f)
+
+            collector = DataCollector()
+            engine = TechnicalEngine()
+            interpreter = MarketInterpreter()
+
+            lines = ["[분석 결과]\n"]
+            for stock in wl.get("us_stocks", [])[:6]:
+                ticker = stock["ticker"]
+                name = stock["name"]
+                try:
+                    df = collector.get_price_history(ticker, MarketType.US, days=200)
+                    ind = engine.calculate(ticker, MarketType.US, df)
+                    result = interpreter.interpret(ind)
+
+                    from core.models import AIProposal
+                    if isinstance(result, AIProposal):
+                        emoji = {"BUY": "🟢", "SELL": "🔴", "HOLD": "⚪"}.get(result.direction.value, "⚪")
+                        lines.append(
+                            f"{emoji} {ticker} ({name}): {result.direction.value} "
+                            f"({result.confidence:.0%})\n"
+                            f"   RSI:{ind.rsi_14:.0f} 추세:{ind.trend_short}"
+                        )
+                    else:
+                        lines.append(f"❌ {ticker}: 분석 실패")
+                except Exception as e:
+                    lines.append(f"❌ {ticker}: {str(e)[:50]}")
+
+            await update.message.reply_text("\n".join(lines))
         except Exception as e:
             await update.message.reply_text(f"분석 실패: {e}")
 
