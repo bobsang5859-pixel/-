@@ -1,4 +1,4 @@
-"""분석 에이전트. 시장 해석 + 매매 판단을 자율 수행."""
+"""분석 에이전트. Twin 추론 + 시장 해석 + 매매 판단을 자율 수행."""
 
 import json
 import os
@@ -6,59 +6,79 @@ import logging
 
 from agents.base import BaseAgent, Tool
 
+os.environ.setdefault("CURL_CA_BUNDLE", r"C:\ProgramData\cacert.pem")
 log = logging.getLogger(__name__)
 
 
-def tool_interpret_data(data_json: str) -> dict:
-    """기술 지표와 펀더멘털 데이터를 종합 해석한다. (LLM 자체가 해석)"""
-    # 이 도구는 데이터를 그대로 반환 — LLM이 해석
+def tool_twin_analyze(ticker: str, market: str = "US") -> dict:
+    """LLM Twin으로 종목을 분석한다 (ML예측 + 유사사례 + LLM판단)."""
+    from data.collector import DataCollector
+    from data.indicators import TechnicalEngine
+    from data.fundamentals import FundamentalCalculator
+    from core.models import MarketType
+    from twin.inference import TwinInference
+
+    mkt = MarketType.KR if market == "KR" else MarketType.US
+    collector = DataCollector()
+    engine = TechnicalEngine()
+    fund_calc = FundamentalCalculator(collector)
+
+    df = collector.get_price_history(ticker, mkt, days=200)
+    indicators = engine.calculate(ticker, mkt, df)
+
+    fund = {}
     try:
-        return json.loads(data_json)
+        f_packet = fund_calc.calculate(ticker, mkt)
+        fund = {"per": f_packet.per, "roe": f_packet.roe}
     except Exception:
-        return {"raw": data_json}
+        pass
+
+    ind_dict = {
+        "ticker": ticker, "current_price": indicators.current_price,
+        "rsi_14": indicators.rsi_14, "macd_value": indicators.macd_value,
+        "macd_histogram": indicators.macd_histogram, "bb_pct_b": indicators.bb_pct_b,
+        "atr_20": indicators.atr_20, "trend_short": indicators.trend_short,
+        "trend_medium": indicators.trend_medium,
+        "golden_cross": indicators.golden_cross, "death_cross": indicators.death_cross,
+        "volume": indicators.volume, "avg_volume_20d": indicators.avg_volume_20d,
+        "ma_cross": "golden" if indicators.golden_cross else ("death" if indicators.death_cross else "none"),
+        "volume_ratio": round(indicators.volume / max(indicators.avg_volume_20d, 1), 2),
+        **fund,
+    }
+
+    twin = TwinInference(agent_name="analyst")
+    result = twin.predict(ind_dict, fund)
+
+    from core.models import AIProposal
+    if isinstance(result, AIProposal):
+        return {
+            "ticker": ticker, "direction": result.direction.value,
+            "confidence": result.confidence, "reasoning": result.reasoning,
+            "target": f"{result.target_return_pct:.1%}",
+            "stop_loss": f"{result.stop_loss_pct:.1%}",
+            "catalysts": result.catalysts, "risks": result.risks,
+        }
+    return result
 
 
 def tool_check_market_sentiment() -> dict:
-    """시장 전반 분위기를 확인한다 (VIX, 주요 지수)."""
-    os.environ.setdefault("CURL_CA_BUNDLE", r"C:\ProgramData\cacert.pem")
-    try:
-        import yfinance as yf
-        vix = yf.download("^VIX", period="5d", progress=False, auto_adjust=True)
-        spy = yf.download("SPY", period="5d", progress=False, auto_adjust=True)
-
-        vix_close = vix["Close"].squeeze()
-        spy_close = spy["Close"].squeeze()
-
-        return {
-            "VIX": round(float(vix_close.iloc[-1]), 2),
-            "VIX_변화": round(float(vix_close.iloc[-1] - vix_close.iloc[-2]), 2),
-            "SPY": round(float(spy_close.iloc[-1]), 2),
-            "SPY_변화율": round(
-                (float(spy_close.iloc[-1]) - float(spy_close.iloc[-2]))
-                / float(spy_close.iloc[-2]) * 100, 2
-            ),
-        }
-    except Exception as e:
-        return {"error": str(e)}
+    """시장 전반 분위기를 확인한다 (VIX, SPY, 시장 레짐)."""
+    from twin.data_pipeline import RegimeDetector
+    return RegimeDetector().detect()
 
 
 def tool_compare_peers(ticker: str) -> dict:
     """동종 업계 종목과 비교한다."""
-    os.environ.setdefault("CURL_CA_BUNDLE", r"C:\ProgramData\cacert.pem")
+    import yfinance as yf
     peers_map = {
-        "AAPL": ["MSFT", "GOOGL"],
-        "MSFT": ["AAPL", "GOOGL"],
-        "NVDA": ["AMD", "INTC"],
-        "AMZN": ["GOOGL", "MSFT"],
-        "GOOGL": ["MSFT", "AAPL"],
-        "JPM": ["BAC", "GS"],
+        "AAPL": ["MSFT", "GOOGL"], "MSFT": ["AAPL", "GOOGL"],
+        "NVDA": ["AMD", "INTC"], "AMZN": ["GOOGL", "MSFT"],
+        "GOOGL": ["MSFT", "AAPL"], "JPM": ["BAC", "GS"],
     }
     peers = peers_map.get(ticker, [])
     if not peers:
         return {"message": f"{ticker}의 비교 대상 없음"}
-
     try:
-        import yfinance as yf
         result = {}
         for p in [ticker] + peers:
             d = yf.download(p, period="1mo", progress=False, auto_adjust=True)
@@ -71,10 +91,43 @@ def tool_compare_peers(ticker: str) -> dict:
         return {"error": str(e)}
 
 
+def tool_get_news_sentiment(ticker: str) -> dict:
+    """종목의 뉴스 감성을 분석한다."""
+    from twin.data_pipeline import NewsCollector
+    return NewsCollector().collect_and_analyze(ticker)
+
+
+def tool_get_similar_cases(ticker: str, market: str = "US") -> list:
+    """현재와 유사한 과거 판단 사례를 검색한다."""
+    from data.collector import DataCollector
+    from data.indicators import TechnicalEngine
+    from core.models import MarketType
+    from twin.feature_store import FeatureStore
+
+    mkt = MarketType.KR if market == "KR" else MarketType.US
+    collector = DataCollector()
+    engine = TechnicalEngine()
+    df = collector.get_price_history(ticker, mkt, days=200)
+    indicators = engine.calculate(ticker, mkt, df)
+
+    store = FeatureStore()
+    return store.get_similar_experiences({
+        "rsi_14": indicators.rsi_14,
+        "macd_histogram": indicators.macd_histogram,
+        "bb_pct_b": indicators.bb_pct_b,
+    }, top_k=5)
+
+
 TOOLS = [
     Tool(
+        name="twin_analyze",
+        description="LLM Twin으로 종목을 분석한다 (ML예측 + 유사사례 + AI판단 통합)",
+        parameters={"ticker": "종목코드", "market": "US 또는 KR"},
+        function=tool_twin_analyze,
+    ),
+    Tool(
         name="check_market_sentiment",
-        description="시장 전반 분위기를 확인한다 (VIX 공포지수, SPY 등락)",
+        description="시장 전반 분위기를 확인한다 (VIX, SPY, 시장 레짐)",
         parameters={},
         function=tool_check_market_sentiment,
     ),
@@ -84,13 +137,25 @@ TOOLS = [
         parameters={"ticker": "종목코드"},
         function=tool_compare_peers,
     ),
+    Tool(
+        name="get_news_sentiment",
+        description="종목의 최근 뉴스 헤드라인과 감성을 분석한다",
+        parameters={"ticker": "종목코드"},
+        function=tool_get_news_sentiment,
+    ),
+    Tool(
+        name="get_similar_cases",
+        description="현재와 유사한 과거 판단 사례를 검색한다",
+        parameters={"ticker": "종목코드", "market": "US 또는 KR"},
+        function=tool_get_similar_cases,
+    ),
 ]
 
 
 def create_analyst_agent() -> BaseAgent:
     return BaseAgent(
         name="분석 에이전트",
-        role="시니어 투자 전략가. 기술 지표와 펀더멘털을 종합 해석하여 BUY/SELL/HOLD 판단을 내립니다. 시장 분위기와 동종 업계 비교를 통해 확신도를 높입니다.",
+        role="시니어 투자 전략가. LLM Twin 시스템을 활용하여 ML예측, 유사 과거 사례, 뉴스 감성, 시장 레짐을 종합하여 BUY/SELL/HOLD 판단을 내립니다.",
         tools=TOOLS,
         max_iterations=5,
     )

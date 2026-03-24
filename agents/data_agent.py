@@ -78,6 +78,24 @@ def tool_get_fundamentals(ticker: str, market: str = "US") -> dict:
     }
 
 
+def tool_collect_all_data() -> dict:
+    """전 종목 데이터를 일괄 수집하여 Feature Store에 저장한다."""
+    from twin.data_pipeline import MarketDataCollector
+    return MarketDataCollector().collect_all()
+
+
+def tool_detect_regime() -> dict:
+    """현재 시장 레짐(상태)을 감지한다."""
+    from twin.data_pipeline import RegimeDetector
+    return RegimeDetector().detect()
+
+
+def tool_get_news(ticker: str) -> dict:
+    """종목의 최근 뉴스를 수집한다."""
+    from twin.data_pipeline import NewsCollector
+    return NewsCollector().collect_and_analyze(ticker)
+
+
 def tool_get_watchlist() -> list:
     """관심 종목 목록을 반환한다."""
     import yaml
@@ -119,6 +137,24 @@ TOOLS = [
         description="관심 종목 목록을 조회한다",
         parameters={},
         function=tool_get_watchlist,
+    ),
+    Tool(
+        name="collect_all_data",
+        description="전 종목 데이터를 일괄 수집하여 Feature Store에 저장한다",
+        parameters={},
+        function=tool_collect_all_data,
+    ),
+    Tool(
+        name="detect_regime",
+        description="현재 시장 레짐(BULL/BEAR/CRISIS/NEUTRAL)을 감지한다",
+        parameters={},
+        function=tool_detect_regime,
+    ),
+    Tool(
+        name="get_news",
+        description="종목의 최근 뉴스 헤드라인과 감성을 분석한다",
+        parameters={"ticker": "종목코드"},
+        function=tool_get_news,
     ),
 ]
 

@@ -1,0 +1,35 @@
+{
+  "trained_at": "2026-03-25T03:26:41.532094",
+  "samples": 25,
+  "train_accuracy": 1.0,
+  "cv_accuracy": 0.92,
+  "feature_names": [
+    "rsi_14",
+    "macd_histogram",
+    "bb_pct_b",
+    "atr_20",
+    "volume_ratio",
+    "trend_short",
+    "trend_medium",
+    "ma_cross",
+    "per",
+    "roe"
+  ],
+  "label_map": {
+    "0": "HOLD",
+    "1": "BUY",
+    "2": "SELL"
+  },
+  "feature_importance": {
+    "rsi_14": 0.0531,
+    "macd_histogram": 0.2603,
+    "bb_pct_b": 0.3221,
+    "atr_20": 0.0,
+    "volume_ratio": 0.0,
+    "trend_short": 0.1462,
+    "trend_medium": 0.2184,
+    "ma_cross": 0.0,
+    "per": 0.0,
+    "roe": 0.0
+  }
+}

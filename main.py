@@ -261,6 +261,23 @@ def run_scheduled():
         except Exception as e:
             log.error(f"스냅샷 실패: {e}", exc_info=True)
 
+    def twin_data_pipeline():
+        log.info("=== Twin 데이터 수집 파이프라인 ===")
+        try:
+            from twin.data_pipeline import TwinDataPipeline
+            pipe = TwinDataPipeline()
+            pipe.run_daily()
+        except Exception as e:
+            log.error(f"Twin 데이터 파이프라인 실패: {e}", exc_info=True)
+
+    def weekly_train():
+        log.info("=== 주간 ML 학습 ===")
+        try:
+            from twin.auto_train import run_full_pipeline
+            run_full_pipeline()
+        except Exception as e:
+            log.error(f"주간 학습 실패: {e}", exc_info=True)
+
     # 스케줄 등록 (KST 기준)
     scheduler.add_job(kr_analysis, "cron", hour=8, minute=30, timezone="Asia/Seoul",
                       id="kr_analysis", name="KR 시장 분석")
@@ -268,11 +285,17 @@ def run_scheduled():
                       id="us_analysis", name="US 시장 분석")
     scheduler.add_job(daily_snapshot, "cron", hour=22, minute=0, timezone="Asia/Seoul",
                       id="daily_snapshot", name="일일 스냅샷")
+    scheduler.add_job(twin_data_pipeline, "cron", hour=7, minute=0, timezone="Asia/Seoul",
+                      id="twin_data", name="Twin 데이터 수집")
+    scheduler.add_job(weekly_train, "cron", day_of_week="sun", hour=23, minute=0,
+                      timezone="Asia/Seoul", id="weekly_train", name="주간 ML 학습")
 
     print("=== AI 투자 시스템 스케줄러 시작 ===")
-    print("  KR 분석: 매일 08:30 KST")
-    print("  US 분석: 매일 21:00 KST")
-    print("  스냅샷:  매일 22:00 KST")
+    print("  Twin 수집: 매일 07:00 KST")
+    print("  KR 분석:   매일 08:30 KST")
+    print("  US 분석:   매일 21:00 KST")
+    print("  스냅샷:    매일 22:00 KST")
+    print("  ML 학습:   매주 일요일 23:00 KST")
     print("  종료: Ctrl+C")
     print()
 

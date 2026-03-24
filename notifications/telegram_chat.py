@@ -29,6 +29,8 @@ log = logging.getLogger(__name__)
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 ALLOWED_CHAT_ID = int(os.getenv("TELEGRAM_CHAT_ID", "0"))
+OLLAMA_URL = "http://localhost:11434"
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:12b")
 
 
 def _auth(func):
@@ -219,10 +221,59 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif any(w in text for w in ["킬", "kill", "중단", "멈춰"]):
         await cmd_killswitch(update, context)
     else:
-        await update.message.reply_text(
-            "🤖 명령어를 인식하지 못했습니다.\n"
-            "/help 로 사용 가능한 명령어를 확인하세요."
+        # Ollama 자유 대화
+        await chat_with_ai(update, context)
+
+
+# 대화 히스토리 (chat_id별)
+_chat_history: dict[int, list[dict]] = {}
+
+
+@_auth
+async def chat_with_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Ollama gemma3:12b로 자유 대화."""
+    user_text = update.message.text.strip()
+    chat_id = update.effective_chat.id
+
+    # 히스토리 관리 (최근 10턴)
+    if chat_id not in _chat_history:
+        _chat_history[chat_id] = []
+    _chat_history[chat_id].append({"role": "user", "content": user_text})
+    if len(_chat_history[chat_id]) > 20:
+        _chat_history[chat_id] = _chat_history[chat_id][-20:]
+
+    messages = [
+        {"role": "system", "content": (
+            "당신은 AI 투자 시스템의 비서입니다. 한국어로 대화합니다. "
+            "투자, 주식, 경제에 대한 질문에 답하고, 일상 대화도 합니다. "
+            "친근하고 간결하게 답하세요. 투자 조언 시 항상 리스크를 언급하세요."
+        )},
+    ] + _chat_history[chat_id]
+
+    try:
+        import requests as req
+        resp = req.post(
+            f"{OLLAMA_URL}/api/chat",
+            json={"model": OLLAMA_MODEL, "messages": messages, "stream": False,
+                  "options": {"temperature": 0.7, "num_predict": 500}},
+            timeout=120,
         )
+        resp.raise_for_status()
+        ai_text = resp.json().get("message", {}).get("content", "")
+
+        if ai_text:
+            _chat_history[chat_id].append({"role": "assistant", "content": ai_text})
+            # 텔레그램 메시지 길이 제한 (4096)
+            if len(ai_text) > 4000:
+                ai_text = ai_text[:4000] + "..."
+            await update.message.reply_text(ai_text)
+        else:
+            await update.message.reply_text("응답을 생성하지 못했습니다.")
+
+    except req.ConnectionError:
+        await update.message.reply_text("Ollama 서버에 연결할 수 없습니다. ollama serve 실행 중인지 확인하세요.")
+    except Exception as e:
+        await update.message.reply_text(f"AI 오류: {e}")
 
 
 def main():

@@ -131,15 +131,21 @@ def make_agent_handlers(bot_key: str):
             await update.message.reply_text("에이전트 초기화 실패.")
             return
 
-        thinking = await update.message.reply_text(f"💭 {config['name']} 생각 중...")
+        thinking = await update.message.reply_text(f"{config['name']} 생각 중...")
 
         try:
             response = agent.run(text)
+            if not response:
+                response = "[응답 없음]"
+            # 특수문자 이스케이프 (마크다운 충돌 방지)
             if len(response) > 4000:
                 response = response[:4000] + "..."
             await thinking.edit_text(response)
         except Exception as e:
-            await thinking.edit_text(f"에러: {e}")
+            try:
+                await thinking.edit_text(f"에러 발생: {str(e)[:200]}")
+            except Exception:
+                pass
 
     return cmd_start, cmd_reset, handle_message
 
