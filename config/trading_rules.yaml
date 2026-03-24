@@ -1,0 +1,29 @@
+risk_limits:
+  max_single_trade_loss_pct: 0.02    # 한 거래 최대 손실: 자산의 2%
+  max_position_pct: 0.15             # 한 종목 최대 비중: 15%
+  max_positions: 12                  # 최대 포지션 수
+  max_sector_pct: 0.35              # 섹터 최대 비중: 35%
+  max_correlation: 0.70             # 포지션 간 최대 상관계수
+  min_cash_pct: 0.20                # 최소 현금 비중: 20%
+  max_daily_loss_pct: 0.05          # 일일 최대 손실: 5%
+  min_confidence: 0.65              # AI 최소 신뢰도
+  max_confidence_for_full: 0.80     # 이 이상이면 전량, 미만이면 50%
+
+kill_switch:
+  daily_loss_trigger_pct: 0.05      # 일일 5% 손실 시 자동 Kill Switch
+  consecutive_losses: 5              # 연속 5회 손실 시 알림
+
+schedule:
+  kr_analysis_time: "08:30"         # 한국 장 분석 시작
+  us_analysis_time: "21:00"         # 미국 장 분석 시작
+  daily_report_time: "22:00"        # 일일 리포트 생성
+
+position_sizing:
+  method: "fixed_fractional"        # "fixed_fractional" / "kelly"
+  risk_per_trade_pct: 0.02          # 거래당 리스크 비율
+
+notifications:
+  telegram:
+    enabled: true
+  email:
+    enabled: false

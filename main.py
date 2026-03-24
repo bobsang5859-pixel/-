@@ -1,0 +1,214 @@
+"""메인 스케줄러. 전체 파이프라인을 오케스트레이션한다."""
+
+import json
+import logging
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+from dotenv import load_dotenv
+
+from ai.claude_client import ClaudeClient
+from ai.market_interpreter import MarketInterpreter
+from core.models import AIProposal, MarketType
+from data.collector import DataCollector
+from data.indicators import TechnicalEngine
+from data.fundamentals import FundamentalCalculator
+from execution.broker_mock import MockBroker
+from execution.order_executor import OrderExecutor
+from execution.position_manager import PositionManager
+from notifications.telegram_bot import TelegramNotifier
+from risk.gate import RiskGate, RiskLimits
+from risk.kill_switch import KillSwitch
+from risk.position_sizer import PositionSizer
+from storage.database import Database
+from storage.queries import add_audit_log, save_ai_proposal, save_risk_check
+
+# 로깅 설정
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(
+            Path(__file__).parent / "logs" / "trading.log",
+            encoding="utf-8",
+        ),
+    ],
+)
+log = logging.getLogger(__name__)
+
+
+class TradingSystem:
+    """AI 투자 시스템 메인 클래스."""
+
+    def __init__(self):
+        load_dotenv()
+
+        # 설정 로드
+        config_path = Path(__file__).parent / "config" / "trading_rules.yaml"
+        with open(config_path, encoding="utf-8") as f:
+            self.config = yaml.safe_load(f)
+
+        # 컴포넌트 초기화
+        self.db = Database()
+        self.db.create_tables()
+
+        self.collector = DataCollector(
+            fmp_api_key=os.getenv("FMP_API_KEY", ""),
+            dart_api_key=os.getenv("DART_API_KEY", ""),
+        )
+        self.tech_engine = TechnicalEngine()
+        self.fundamental_calc = FundamentalCalculator(self.collector)
+
+        self.claude_client = ClaudeClient()
+        self.interpreter = MarketInterpreter(self.claude_client)
+
+        risk_config = self.config.get("risk_limits", {})
+        self.risk_limits = RiskLimits(**risk_config)
+        self.risk_gate = RiskGate(self.risk_limits)
+        self.position_sizer = PositionSizer(self.risk_limits)
+
+        self.kill_switch = KillSwitch(
+            daily_loss_trigger_pct=self.config.get("kill_switch", {}).get(
+                "daily_loss_trigger_pct", 0.05
+            )
+        )
+
+        self.broker = MockBroker(initial_cash=5_000_000)
+        self.executor = OrderExecutor(self.broker)
+        self.position_mgr = PositionManager()
+        self.notifier = TelegramNotifier()
+
+    def run_analysis(self, market: MarketType = MarketType.US) -> list[dict]:
+        """
+        전체 분석 파이프라인 실행.
+
+        Returns:
+            리스크 게이트를 통과한 제안 목록
+        """
+        # Kill Switch 확인
+        self.kill_switch.ensure_safe()
+
+        # 관심 종목 로드
+        watchlist_path = Path(__file__).parent / "config" / "watchlist.yaml"
+        with open(watchlist_path, encoding="utf-8") as f:
+            watchlist = yaml.safe_load(f)
+
+        key = "us_stocks" if market == MarketType.US else "kr_stocks"
+        stocks = watchlist.get(key, [])
+
+        approved_proposals = []
+        session = self.db.get_session()
+
+        for stock in stocks:
+            ticker = stock["ticker"]
+            log.info(f"=== 분석 시작: {ticker} ({stock.get('name', '')}) ===")
+
+            try:
+                # STEP 1-2: 데이터 수집 + 기술 지표 계산
+                df = self.collector.get_price_history(ticker, market)
+                indicators = self.tech_engine.calculate(ticker, market, df)
+
+                # STEP 3: 펀더멘털 (선택)
+                fundamentals = None
+                try:
+                    fundamentals = self.fundamental_calc.calculate(ticker, market)
+                except Exception as e:
+                    log.warning(f"펀더멘털 데이터 수집 실패 ({ticker}): {e}")
+
+                # STEP 4: 포트폴리오 상태
+                balance = self.broker.get_balance()
+                portfolio = self.position_mgr.get_portfolio_dict(balance["cash"])
+
+                # STEP 5: AI 판단 요청
+                result = self.interpreter.interpret(
+                    indicators=indicators,
+                    fundamentals=fundamentals,
+                    portfolio_context=json.dumps(
+                        {"현금비중": f"{balance['cash'] / balance['total_value']:.1%}",
+                         "포지션수": len(portfolio["positions"])},
+                        ensure_ascii=False,
+                    ),
+                )
+
+                if isinstance(result, dict) and "error" in result:
+                    log.error(f"AI 판단 실패 ({ticker}): {result}")
+                    continue
+
+                proposal: AIProposal = result
+                save_ai_proposal(session, proposal)
+                add_audit_log(session, "PROPOSAL_CREATED", {
+                    "ticker": ticker,
+                    "direction": proposal.direction.value,
+                    "confidence": proposal.confidence,
+                })
+
+                # STEP 6: 리스크 게이트
+                if proposal.direction.value == "HOLD":
+                    log.info(f"{ticker}: AI 판단 = HOLD. 건너뜀.")
+                    continue
+
+                risk_result = self.risk_gate.check(
+                    proposal=proposal,
+                    current_price=indicators.current_price,
+                    portfolio=portfolio,
+                    today_loss=0.0,
+                )
+                save_risk_check(session, risk_result)
+
+                if risk_result.status == "PASSED":
+                    add_audit_log(session, "RISK_PASSED", {"ticker": ticker})
+                    approved_proposals.append({
+                        "proposal": proposal,
+                        "risk_check": risk_result,
+                        "current_price": indicators.current_price,
+                        "stock_info": stock,
+                    })
+                else:
+                    add_audit_log(session, "RISK_REJECTED", {
+                        "ticker": ticker,
+                        "failures": risk_result.failures,
+                    })
+
+            except Exception as e:
+                log.error(f"분석 실패 ({ticker}): {e}", exc_info=True)
+                continue
+
+        session.close()
+
+        # STEP 7: 알림
+        if approved_proposals:
+            self.notifier.send_proposal_alert(len(approved_proposals))
+            log.info(f"승인 대기 제안: {len(approved_proposals)}건")
+
+        return approved_proposals
+
+
+def main():
+    """수동 실행 엔트리포인트."""
+    system = TradingSystem()
+
+    print("=== AI 투자 시스템 시작 ===")
+    print(f"시간: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print()
+
+    # US 시장 분석
+    proposals = system.run_analysis(MarketType.US)
+
+    print(f"\n=== 결과: {len(proposals)}건의 제안이 승인 대기 중 ===")
+    for p in proposals:
+        prop = p["proposal"]
+        print(
+            f"  {prop.ticker}: {prop.direction.value} "
+            f"(신뢰도 {prop.confidence:.2f}, "
+            f"목표 {prop.target_return_pct:.1%}, "
+            f"손절 {prop.stop_loss_pct:.1%})"
+        )
+        print(f"    근거: {prop.reasoning[:100]}...")
+
+
+if __name__ == "__main__":
+    main()

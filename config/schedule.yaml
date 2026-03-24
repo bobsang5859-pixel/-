@@ -1,0 +1,26 @@
+jobs:
+  kr_morning_analysis:
+    trigger: cron
+    hour: 8
+    minute: 30
+    timezone: "Asia/Seoul"
+    description: "한국 시장 개장 전 분석"
+
+  us_evening_analysis:
+    trigger: cron
+    hour: 21
+    minute: 0
+    timezone: "Asia/Seoul"
+    description: "미국 시장 개장 전 분석"
+
+  daily_snapshot:
+    trigger: cron
+    hour: 22
+    minute: 0
+    timezone: "Asia/Seoul"
+    description: "일일 포트폴리오 스냅샷"
+
+  health_check:
+    trigger: interval
+    minutes: 30
+    description: "시스템 상태 확인"
