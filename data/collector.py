@@ -1,7 +1,10 @@
 """데이터 수집기. yfinance, FMP API, DART API에서 시세/재무 데이터 수집."""
 
 import logging
+import os
+import shutil
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import requests
@@ -12,6 +15,39 @@ from core.exceptions import DataCollectionError, InsufficientDataError
 from core.models import MarketType
 
 log = logging.getLogger(__name__)
+
+
+def _fix_ssl_for_korean_paths() -> None:
+    """
+    한글 사용자명 환경에서 curl_cffi SSL 인증서 경로 문제를 해결한다.
+    certifi의 cacert.pem을 ASCII 전용 경로에 복사하고 CURL_CA_BUNDLE을 설정.
+    """
+    try:
+        import certifi
+    except ImportError:
+        return
+
+    ca_src = certifi.where()
+    # 이미 ASCII 경로이면 불필요
+    try:
+        ca_src.encode("ascii")
+        return
+    except UnicodeEncodeError:
+        pass
+
+    ca_dst = Path(r"C:\ProgramData\cacert.pem")
+    if not ca_dst.exists():
+        try:
+            shutil.copy2(ca_src, ca_dst)
+            log.info(f"SSL 인증서 복사: {ca_dst}")
+        except PermissionError:
+            log.warning("SSL 인증서 복사 실패 (권한 부족). 관리자 권한으로 한 번 실행 필요.")
+            return
+
+    os.environ["CURL_CA_BUNDLE"] = str(ca_dst)
+
+
+_fix_ssl_for_korean_paths()
 
 
 class DataCollector:
@@ -56,9 +92,11 @@ class DataCollector:
         if data.empty:
             raise DataCollectionError(f"데이터 없음: {yf_ticker}")
 
-        # MultiIndex 컬럼 처리 (yfinance가 가끔 반환)
+        # MultiIndex 컬럼 처리 (yfinance 1.x가 항상 MultiIndex 반환)
         if isinstance(data.columns, pd.MultiIndex):
             data.columns = data.columns.get_level_values(0)
+            # 중복 컬럼명 제거 (단일 종목이면 Ticker 레벨 불필요)
+            data = data.loc[:, ~data.columns.duplicated()]
 
         # 최소 데이터 확인
         if len(data) < MIN_HISTORY_DAYS:

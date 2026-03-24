@@ -3,8 +3,12 @@
 import logging
 from datetime import datetime
 
+import numpy as np
 import pandas as pd
-import pandas_ta as ta
+from ta.momentum import RSIIndicator
+from ta.trend import MACD, SMAIndicator
+from ta.volatility import AverageTrueRange, BollingerBands
+from ta.volume import OnBalanceVolumeIndicator
 
 from core.constants import (
     ATR_PERIOD,
@@ -59,44 +63,54 @@ class TechnicalEngine:
     def _compute(
         self, ticker: str, market: MarketType, df: pd.DataFrame
     ) -> IndicatorPacket:
-        close = df["Close"]
-        high = df["High"]
-        low = df["Low"]
-        volume = df["Volume"]
+        close = df["Close"].squeeze()
+        high = df["High"].squeeze()
+        low = df["Low"].squeeze()
+        volume = df["Volume"].squeeze()
 
-        # RSI
-        rsi = ta.rsi(close, length=RSI_PERIOD)
+        # RSI (14일)
+        rsi_ind = RSIIndicator(close=close, window=RSI_PERIOD)
+        rsi = rsi_ind.rsi()
 
-        # MACD
-        macd = ta.macd(close, fast=MACD_FAST, slow=MACD_SLOW, signal=MACD_SIGNAL)
-        macd_col = f"MACD_{MACD_FAST}_{MACD_SLOW}_{MACD_SIGNAL}"
-        macds_col = f"MACDs_{MACD_FAST}_{MACD_SLOW}_{MACD_SIGNAL}"
-        macdh_col = f"MACDh_{MACD_FAST}_{MACD_SLOW}_{MACD_SIGNAL}"
+        # MACD (12, 26, 9)
+        macd_ind = MACD(
+            close=close,
+            window_slow=MACD_SLOW,
+            window_fast=MACD_FAST,
+            window_sign=MACD_SIGNAL,
+        )
+        macd_line = macd_ind.macd()
+        macd_signal = macd_ind.macd_signal()
+        macd_hist = macd_ind.macd_diff()
 
-        # 볼린저 밴드
-        bb = ta.bbands(close, length=BB_PERIOD, std=BB_STD)
-        bbu_col = f"BBU_{BB_PERIOD}_{BB_STD}"
-        bbm_col = f"BBM_{BB_PERIOD}_{BB_STD}"
-        bbl_col = f"BBL_{BB_PERIOD}_{BB_STD}"
+        # 볼린저 밴드 (20일, 2σ)
+        bb_ind = BollingerBands(
+            close=close, window=BB_PERIOD, window_dev=BB_STD
+        )
+        bb_upper_s = bb_ind.bollinger_hband()
+        bb_middle_s = bb_ind.bollinger_mavg()
+        bb_lower_s = bb_ind.bollinger_lband()
+        bb_pctb_s = bb_ind.bollinger_pband()
 
-        # ATR
-        atr = ta.atr(high, low, close, length=ATR_PERIOD)
+        # ATR (20일)
+        atr_ind = AverageTrueRange(
+            high=high, low=low, close=close, window=ATR_PERIOD
+        )
+        atr = atr_ind.average_true_range()
 
         # 이동평균선
-        ma_5 = ta.sma(close, length=5)
-        ma_20 = ta.sma(close, length=20)
-        ma_60 = ta.sma(close, length=60)
-        ma_120 = ta.sma(close, length=120)
+        ma_5 = SMAIndicator(close=close, window=5).sma_indicator()
+        ma_20 = SMAIndicator(close=close, window=20).sma_indicator()
+        ma_60 = SMAIndicator(close=close, window=60).sma_indicator()
+        ma_120 = SMAIndicator(close=close, window=120).sma_indicator()
 
         # OBV
-        obv = ta.obv(close, volume)
+        obv_ind = OnBalanceVolumeIndicator(close=close, volume=volume)
+        obv = obv_ind.on_balance_volume()
 
         # 현재 값 추출
-        latest = df.iloc[-1]
-        prev = df.iloc[-2]
-
-        current_price = float(latest["Close"])
-        prev_close = float(prev["Close"])
+        current_price = float(close.iloc[-1])
+        prev_close = float(close.iloc[-2])
         ma_5_val = float(ma_5.iloc[-1])
         ma_20_val = float(ma_20.iloc[-1])
         ma_60_val = float(ma_60.iloc[-1])
@@ -116,12 +130,10 @@ class TechnicalEngine:
             and float(ma_20.iloc[-2]) >= float(ma_60.iloc[-2])
         )
 
-        # 볼린저 밴드 %B
-        bb_upper = float(bb.iloc[-1][bbu_col])
-        bb_lower = float(bb.iloc[-1][bbl_col])
-        bb_middle = float(bb.iloc[-1][bbm_col])
-        bb_range = bb_upper - bb_lower
-        bb_pct_b = (current_price - bb_lower) / bb_range if bb_range != 0 else 0.5
+        bb_upper = float(bb_upper_s.iloc[-1])
+        bb_lower = float(bb_lower_s.iloc[-1])
+        bb_middle = float(bb_middle_s.iloc[-1])
+        bb_pct_b = float(bb_pctb_s.iloc[-1])
 
         return IndicatorPacket(
             ticker=ticker,
@@ -132,12 +144,12 @@ class TechnicalEngine:
             change_pct=round(
                 (current_price - prev_close) / prev_close * 100, 2
             ),
-            volume=int(latest["Volume"]),
+            volume=int(volume.iloc[-1]),
             avg_volume_20d=int(volume.tail(20).mean()),
             rsi_14=float(rsi.iloc[-1]),
-            macd_value=float(macd.iloc[-1][macd_col]),
-            macd_signal=float(macd.iloc[-1][macds_col]),
-            macd_histogram=float(macd.iloc[-1][macdh_col]),
+            macd_value=float(macd_line.iloc[-1]),
+            macd_signal=float(macd_signal.iloc[-1]),
+            macd_histogram=float(macd_hist.iloc[-1]),
             bb_upper=bb_upper,
             bb_middle=bb_middle,
             bb_lower=bb_lower,
