@@ -1,10 +1,10 @@
-"""시장 해석 AI. 계산된 지표를 Claude에게 보내 매매 방향 제안을 받는다."""
+"""시장 해석 AI. 계산된 지표를 LLM에게 보내 매매 방향 제안을 받는다."""
 
 import json
 import logging
+import os
 from pathlib import Path
 
-from ai.claude_client import ClaudeClient
 from core.models import AIProposal, FundamentalPacket, IndicatorPacket
 
 log = logging.getLogger(__name__)
@@ -12,11 +12,39 @@ log = logging.getLogger(__name__)
 PROMPT_PATH = Path(__file__).parent / "prompts" / "market_interpret.txt"
 
 
+def create_ai_client():
+    """AI 클라이언트 자동 선택: Ollama → Claude → Mock."""
+    # 1순위: Ollama (무료, 로컬)
+    try:
+        import requests
+        resp = requests.get("http://localhost:11434/api/tags", timeout=2)
+        if resp.status_code == 200:
+            from ai.ollama_client import OllamaClient
+            model = os.getenv("OLLAMA_MODEL", "gemma3:12b")
+            log.info(f"AI 엔진: Ollama ({model})")
+            return OllamaClient(model=model)
+    except Exception:
+        pass
+
+    # 2순위: Claude API (유료)
+    if os.getenv("ANTHROPIC_API_KEY"):
+        from ai.claude_client import ClaudeClient
+        client = ClaudeClient()
+        if not client.mock_mode:
+            log.info("AI 엔진: Claude API")
+            return client
+
+    # 3순위: Mock (규칙 기반)
+    from ai.claude_client import ClaudeClient
+    log.info("AI 엔진: Mock (규칙 기반)")
+    return ClaudeClient(mock=True)
+
+
 class MarketInterpreter:
     """계산된 지표를 종합 해석하여 매매 제안을 생성한다."""
 
-    def __init__(self, client: ClaudeClient | None = None):
-        self.client = client or ClaudeClient()
+    def __init__(self, client=None):
+        self.client = client or create_ai_client()
         self.system_prompt = PROMPT_PATH.read_text(encoding="utf-8")
 
     def interpret(
@@ -25,17 +53,7 @@ class MarketInterpreter:
         fundamentals: FundamentalPacket | None = None,
         portfolio_context: str = "",
     ) -> AIProposal | dict:
-        """
-        지표 데이터를 Claude에게 보내 매매 제안을 받는다.
-
-        Args:
-            indicators: 기술 지표 패킷
-            fundamentals: 펀더멘털 패킷 (선택)
-            portfolio_context: 현재 포트폴리오 상태 요약 (선택)
-
-        Returns:
-            AIProposal (성공) 또는 {"error": ...} (실패)
-        """
+        """지표 데이터를 LLM에게 보내 매매 제안을 받는다."""
         data_packet = self._build_data_packet(
             indicators, fundamentals, portfolio_context
         )
@@ -62,7 +80,7 @@ class MarketInterpreter:
         fundamentals: FundamentalPacket | None,
         portfolio_context: str,
     ) -> str:
-        """Claude에게 보낼 데이터 패킷을 JSON 문자열로 구성한다."""
+        """LLM에게 보낼 데이터 패킷을 JSON 문자열로 구성한다."""
         packet = {
             "종목": indicators.ticker,
             "시장": indicators.market.value,
