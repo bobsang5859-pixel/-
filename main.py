@@ -187,27 +187,103 @@ class TradingSystem:
         return approved_proposals
 
 
-def main():
-    """수동 실행 엔트리포인트."""
+def run_once():
+    """수동 1회 실행."""
     system = TradingSystem()
 
     print("=== AI 투자 시스템 시작 ===")
     print(f"시간: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print()
 
-    # US 시장 분석
-    proposals = system.run_analysis(MarketType.US)
+    for market in [MarketType.US, MarketType.KR]:
+        proposals = system.run_analysis(market)
+        print(f"\n=== {market.value} 결과: {len(proposals)}건 승인 대기 ===")
+        for p in proposals:
+            prop = p["proposal"]
+            print(
+                f"  {prop.ticker}: {prop.direction.value} "
+                f"(신뢰도 {prop.confidence:.2f}, "
+                f"목표 {prop.target_return_pct:.1%}, "
+                f"손절 {prop.stop_loss_pct:.1%})"
+            )
+            print(f"    근거: {prop.reasoning[:100]}...")
 
-    print(f"\n=== 결과: {len(proposals)}건의 제안이 승인 대기 중 ===")
-    for p in proposals:
-        prop = p["proposal"]
-        print(
-            f"  {prop.ticker}: {prop.direction.value} "
-            f"(신뢰도 {prop.confidence:.2f}, "
-            f"목표 {prop.target_return_pct:.1%}, "
-            f"손절 {prop.stop_loss_pct:.1%})"
-        )
-        print(f"    근거: {prop.reasoning[:100]}...")
+
+def run_scheduled():
+    """APScheduler로 자동 스케줄 실행."""
+    from apscheduler.schedulers.blocking import BlockingScheduler
+
+    system = TradingSystem()
+    scheduler = BlockingScheduler()
+
+    def kr_analysis():
+        log.info("=== 한국 시장 정기 분석 시작 ===")
+        try:
+            system.run_analysis(MarketType.KR)
+        except Exception as e:
+            log.error(f"KR 분석 실패: {e}", exc_info=True)
+            system.notifier.send_error(f"KR 분석 실패: {e}")
+
+    def us_analysis():
+        log.info("=== 미국 시장 정기 분석 시작 ===")
+        try:
+            system.run_analysis(MarketType.US)
+        except Exception as e:
+            log.error(f"US 분석 실패: {e}", exc_info=True)
+            system.notifier.send_error(f"US 분석 실패: {e}")
+
+    def daily_snapshot():
+        log.info("=== 일일 스냅샷 생성 ===")
+        try:
+            balance = system.broker.get_balance()
+            session = system.db.get_session()
+            from storage.models_db import DailySnapshot
+            snap = DailySnapshot(
+                date=datetime.now().strftime("%Y-%m-%d"),
+                total_value=balance["total_value"],
+                cash=balance["cash"],
+                invested=balance["total_value"] - balance["cash"],
+                num_positions=len(balance["positions"]),
+            )
+            session.add(snap)
+            session.commit()
+            session.close()
+            log.info(f"스냅샷 저장: 총자산 {balance['total_value']:,.0f}")
+        except Exception as e:
+            log.error(f"스냅샷 실패: {e}", exc_info=True)
+
+    # 스케줄 등록 (KST 기준)
+    scheduler.add_job(kr_analysis, "cron", hour=8, minute=30, timezone="Asia/Seoul",
+                      id="kr_analysis", name="KR 시장 분석")
+    scheduler.add_job(us_analysis, "cron", hour=21, minute=0, timezone="Asia/Seoul",
+                      id="us_analysis", name="US 시장 분석")
+    scheduler.add_job(daily_snapshot, "cron", hour=22, minute=0, timezone="Asia/Seoul",
+                      id="daily_snapshot", name="일일 스냅샷")
+
+    print("=== AI 투자 시스템 스케줄러 시작 ===")
+    print("  KR 분석: 매일 08:30 KST")
+    print("  US 분석: 매일 21:00 KST")
+    print("  스냅샷:  매일 22:00 KST")
+    print("  종료: Ctrl+C")
+    print()
+
+    try:
+        scheduler.start()
+    except (KeyboardInterrupt, SystemExit):
+        print("\n스케줄러 종료.")
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="AI 투자 시스템")
+    parser.add_argument("--schedule", action="store_true", help="스케줄 모드로 실행")
+    parser.add_argument("--market", choices=["US", "KR", "ALL"], default="ALL", help="분석할 시장")
+    args = parser.parse_args()
+
+    if args.schedule:
+        run_scheduled()
+    else:
+        run_once()
 
 
 if __name__ == "__main__":
